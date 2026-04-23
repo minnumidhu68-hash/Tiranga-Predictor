@@ -1124,6 +1124,81 @@ async function sendPollerLink(ctx: any) {
 bot.hears("📡 Poller Link", sendPollerLink);
 bot.command("poller", sendPollerLink);
 
+// ── /status — live diagnostics ───────────────────────────────────────────────
+
+async function sendStatus(ctx: any) {
+  const userId = ctx.from.id;
+  const username = ctx.from.username ?? ctx.from.first_name ?? "User";
+  const baseUrl = getWebhookBaseUrl();
+
+  // last result the poller forwarded (any user — cache is shared)
+  const lastCacheRows = await db
+    .select()
+    .from(wingoResultsCache)
+    .orderBy(desc(wingoResultsCache.fetchedAt))
+    .limit(1);
+  const lastCache = lastCacheRows[0];
+
+  // last prediction for this user (resolved or not)
+  const lastPredRows = await db
+    .select()
+    .from(predictionsTable)
+    .where(eq(predictionsTable.telegramUserId, userId))
+    .orderBy(desc(predictionsTable.createdAt))
+    .limit(1);
+  const lastPred = lastPredRows[0];
+
+  // win / loss tally for this user (resolved predictions only)
+  const tallyRows = await db
+    .select({
+      total: sql<number>`COUNT(*)::int`,
+      wins: sql<number>`SUM(CASE WHEN ${predictionsTable.won} = true THEN 1 ELSE 0 END)::int`,
+    })
+    .from(predictionsTable)
+    .where(
+      and(
+        eq(predictionsTable.telegramUserId, userId),
+        sql`${predictionsTable.won} IS NOT NULL`
+      )
+    );
+  const total = tallyRows[0]?.total ?? 0;
+  const wins = tallyRows[0]?.wins ?? 0;
+  const losses = total - wins;
+  const winRate = total > 0 ? Math.round((wins / total) * 100) : 0;
+
+  // Poller health: how long since last cache entry?
+  const ageMs = lastCache ? Date.now() - new Date(lastCache.fetchedAt).getTime() : null;
+  const ageSec = ageMs !== null ? Math.floor(ageMs / 1000) : null;
+  let pollerStatus = "❓ Unknown — no results received yet";
+  if (ageSec !== null) {
+    if (ageSec < 90) pollerStatus = `🟢 Live (last result ${ageSec}s ago)`;
+    else if (ageSec < 300) pollerStatus = `🟡 Slow (last result ${Math.round(ageSec / 60)}m ago)`;
+    else pollerStatus = `🔴 Down (last result ${Math.round(ageSec / 60)}m ago) — reopen the poller tab`;
+  }
+
+  const lastResultLine = lastCache
+    ? `${lastCache.number} (${lastCache.color}, ${lastCache.size}) period ${lastCache.period}`
+    : "—";
+  const lastPredLine = lastPred
+    ? `Lvl ${lastPred.level} → ${lastPred.predColor}/${lastPred.predSize ?? "—"} #${lastPred.predNumber}` +
+      (lastPred.won === null ? " (pending)" : lastPred.won ? " ✅ WON" : " ❌ lost")
+    : "—";
+
+  const text =
+    `📊 Live Status — ${BOT_VERSION} ${BOT_ENV}\n` +
+    `━━━━━━━━━━━━━━━━━━\n\n` +
+    `👤 You: ${username} (${userId})\n` +
+    `🌐 Live URL: ${baseUrl}\n\n` +
+    `📡 Poller: ${pollerStatus}\n\n` +
+    `🎲 Last result: ${lastResultLine}\n` +
+    `🎯 Last prediction: ${lastPredLine}\n\n` +
+    `📈 Your stats: ${wins}W / ${losses}L  (${winRate}% win rate, ${total} rounds)`;
+
+  await ctx.reply(text, { disable_web_page_preview: true, ...mainMenuKeyboard() });
+}
+
+bot.command("status", sendStatus);
+
 // ── Termux Bridge ────────────────────────────────────────────────────────────
 
 bot.hears("📱 Termux Bridge", async (ctx) => {

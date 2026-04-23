@@ -156,10 +156,18 @@ async function getOrCreateWebhookSecret(userId: number, username: string): Promi
   return secret;
 }
 
+function normalizeBaseUrl(raw: string): string {
+  // Strip ALL whitespace (including trailing space that breaks Telegram URL buttons),
+  // strip trailing slash, and auto-prepend https:// if the user pasted a bare host.
+  let s = raw.replace(/\s+/g, "").replace(/\/+$/, "");
+  if (!/^https?:\/\//i.test(s)) s = `https://${s}`;
+  return s;
+}
+
 function getWebhookBaseUrl(): string {
   // 1. Manual override (set this in Secrets after first publish for stability)
   const override = process.env.PUBLIC_BASE_URL;
-  if (override) return override.replace(/\/$/, "");
+  if (override && override.trim()) return normalizeBaseUrl(override);
   // 2. Production deployment — REPLIT_DOMAINS is comma-separated, take the first
   //    (the .replit.app or custom domain that runs 24/7)
   if (process.env.NODE_ENV === "production" && process.env.REPLIT_DOMAINS) {

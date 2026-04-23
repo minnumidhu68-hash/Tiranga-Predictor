@@ -266,8 +266,8 @@ function mainMenuKeyboard() {
     ["✅ Enter Result", "🔮 Predict"],
     ["📊 Stats", "📜 History", "💰 Profit"],
     ["📈 Analysis", "💰 Set Bet", "🎯 Mode"],
-    ["📱 Termux Bridge", "🧩 Extension Setup"],
-    ["🌐 Browser Link", "🤖 Auto Mode"],
+    ["📡 Poller Link", "🌐 Browser Link"],
+    ["📱 Termux Bridge", "🤖 Auto Mode"],
   ]).resize();
 }
 
@@ -1066,6 +1066,45 @@ bot.hears("🌐 Browser Link", async (ctx) => {
     { parse_mode: "Markdown", ...mainMenuKeyboard() }
   );
 });
+
+// ── Tiranga Poller (browser-based, runs on phone) ────────────────────────────
+
+async function sendPollerLink(ctx: any) {
+  const userId = ctx.from.id;
+  const username = ctx.from.username ?? ctx.from.first_name ?? "User";
+  const secret = await getOrCreateWebhookSecret(userId, username);
+  const baseUrl = getWebhookBaseUrl();
+  const webhookUrl = `${baseUrl}/api/webhook/result`;
+  const pollerUrl =
+    `${baseUrl}/poller` +
+    `?w=${encodeURIComponent(webhookUrl)}` +
+    `&s=${encodeURIComponent(secret)}` +
+    `&g=WinGo_1M`;
+
+  await ctx.reply(
+    `📡 *Tiranga Poller — Browser Method*\n` +
+      `━━━━━━━━━━━━━━━━━━\n\n` +
+      `This replaces Termux. It opens in your phone's browser, polls the public Tiranga draw feed every minute, and sends results to your bot automatically.\n\n` +
+      `*One-tap setup link* (opens with your secret pre-filled):\n` +
+      `${pollerUrl}\n\n` +
+      `*How to use:*\n` +
+      `1️⃣ Tap the link above on the same phone you use for Tiranga\n` +
+      `2️⃣ Tap *Test fetch* — confirms your phone can reach the feed\n` +
+      `3️⃣ Tap *Test webhook* — confirms results reach the bot\n` +
+      `4️⃣ Tap *▶ Start Polling* — leave the tab open\n` +
+      `5️⃣ Optional: tap browser menu → *Add to Home Screen* (installs as PWA — survives way longer in background)\n\n` +
+      `🔋 *Stay-alive tricks built in:*\n` +
+      `• Silent audio loop (stops mobile Chrome from suspending the tab)\n` +
+      `• Screen wake-lock (screen can dim but tab keeps running)\n` +
+      `• Auto-recovery if your phone slept — fetches the missed periods\n\n` +
+      `⚠️ _If you fully close the tab the browser kills it — that's an OS rule. For true 24/7 with the tab closed, use Termux Bridge instead._\n\n` +
+      `🔐 _The link is personal — don't share it._`,
+    { parse_mode: "Markdown", disable_web_page_preview: true, ...mainMenuKeyboard() }
+  );
+}
+
+bot.hears("📡 Poller Link", sendPollerLink);
+bot.command("poller", sendPollerLink);
 
 // ── Termux Bridge ────────────────────────────────────────────────────────────
 

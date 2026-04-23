@@ -1,0 +1,14 @@
+{
+  "name": "Tiranga Wingo Poller",
+  "short_name": "Wingo Poller",
+  "description": "Polls Tiranga Wingo results and forwards them to your bot.",
+  "start_url": "/poller",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#0d1117",
+  "theme_color": "#0d1117",
+  "icons": [
+    { "src": "/favicon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }
+  ]
+}

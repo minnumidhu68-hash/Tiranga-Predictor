@@ -7,21 +7,26 @@ type LogEntry = {
 };
 
 type Settings = {
-  apiBase: string;
-  bearer: string;
+  drawBase: string;
+  game: string;
   webhookUrl: string;
   secret: string;
-  typeId: number;
 };
 
-const STORAGE_KEY = "wingoPollerSettings_v1";
+const STORAGE_KEY = "wingoPollerSettings_v2";
+
+const GAME_OPTIONS = [
+  { label: "Wingo 1-Min", value: "WinGo_1M" },
+  { label: "Wingo 3-Min", value: "WinGo_3M" },
+  { label: "Wingo 5-Min", value: "WinGo_5M" },
+  { label: "Wingo 10-Min", value: "WinGo_10M" },
+];
 
 const DEFAULTS: Settings = {
-  apiBase: "https://api.ar-lottery01.com",
-  bearer: "",
+  drawBase: "https://draw.ar-lottery01.com",
+  game: "WinGo_1M",
   webhookUrl: "",
   secret: "",
-  typeId: 1,
 };
 
 function loadSettings(): Settings {
@@ -35,9 +40,7 @@ function loadSettings(): Settings {
 }
 
 function saveSettings(s: Settings) {
-  try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(s));
-  } catch {}
+  try { localStorage.setItem(STORAGE_KEY, JSON.stringify(s)); } catch {}
 }
 
 function nowStr() {
@@ -54,29 +57,59 @@ function sizeOf(num: number): string {
   return num >= 5 ? "Big" : "Small";
 }
 
-async function fetchLatest(apiBase: string, bearer: string, typeId: number): Promise<{ period: string; number: number } | null> {
-  const url = apiBase.replace(/\/$/, "") + "/api/webapi/GetNoaverageEmerdList";
-  const body = { pageSize: 10, pageNo: 1, typeId, language: 0 };
-  const headers: Record<string, string> = {
-    "Content-Type": "application/json;charset=UTF-8",
-    Accept: "application/json, text/plain, */*",
-  };
-  if (bearer) headers["Authorization"] = `Bearer ${bearer}`;
+// Pulls period + number out of whatever shape draw.ar-lottery01.com returns
+function extractLatest(data: any): { period: string; number: number } | null {
+  // Try common shapes first
+  const candidates: any[] = [
+    data?.current,
+    data?.data?.current,
+    Array.isArray(data?.list) ? data.list[0] : null,
+    Array.isArray(data?.data?.list) ? data.data.list[0] : null,
+    Array.isArray(data) ? data[0] : null,
+    data,
+  ];
+  for (const item of candidates) {
+    if (!item || typeof item !== "object") continue;
+    const period = String(
+      item.issueNumber ?? item.issue ?? item.period ?? item.periodNum ?? item.no ?? item.id ?? ""
+    );
+    const numRaw =
+      item.number ?? item.num ?? item.openCode ?? item.result ??
+      item.winNumber ?? item.premium ?? item.win;
+    const number = parseInt(String(numRaw), 10);
+    if (period && !isNaN(number) && number >= 0 && number <= 9) {
+      return { period, number };
+    }
+  }
+  return null;
+}
 
-  const res = await fetch(url, {
-    method: "POST",
-    headers,
-    body: JSON.stringify(body),
-  });
-  if (!res.ok) throw new Error(`API HTTP ${res.status}`);
-  const data: any = await res.json();
-  const list: any[] = data?.data?.list ?? data?.data?.data ?? data?.list ?? [];
-  if (!Array.isArray(list) || list.length === 0) return null;
-  const item = list[0];
-  const period = String(item.issueNumber ?? item.period ?? item.issue ?? "");
-  const num = parseInt(String(item.number ?? item.num ?? item.openCode ?? ""), 10);
-  if (!period || isNaN(num)) return null;
-  return { period, number: num };
+async function fetchLatest(drawBase: string, game: string): Promise<{ period: string; number: number } | null> {
+  const ts = Date.now();
+  // primary feed = the same one the Tiranga site polls
+  const urls = [
+    `${drawBase.replace(/\/$/, "")}/WinGo/${game}.json?ts=${ts}`,
+    `${drawBase.replace(/\/$/, "")}/WinGo/${game}/GetHistoryIssuePage.json?ts=${ts}`,
+  ];
+  let lastErr: Error | null = null;
+  for (const url of urls) {
+    try {
+      const res = await fetch(url, {
+        method: "GET",
+        headers: { Accept: "application/json, text/plain, */*" },
+        cache: "no-store",
+      });
+      if (!res.ok) { lastErr = new Error(`HTTP ${res.status}`); continue; }
+      const data = await res.json();
+      const latest = extractLatest(data);
+      if (latest) return latest;
+      lastErr = new Error("Empty payload");
+    } catch (e: any) {
+      lastErr = e;
+    }
+  }
+  if (lastErr) throw lastErr;
+  return null;
 }
 
 async function postWebhook(webhookUrl: string, secret: string, period: string, number: number) {
@@ -118,7 +151,6 @@ export default function PollerPage() {
     });
   };
 
-  // Wake lock to keep screen on while polling
   async function requestWakeLock() {
     try {
       const nav: any = navigator;
@@ -135,33 +167,38 @@ export default function PollerPage() {
     wakeLockRef.current = null;
   }
 
-  async function tick() {
-    if (!runningRef.current) return;
+  async function tick(silent = false) {
     try {
-      const latest = await fetchLatest(settings.apiBase, settings.bearer, settings.typeId);
+      const latest = await fetchLatest(settings.drawBase, settings.game);
       if (!latest) {
-        log("warn", "No results returned by API");
+        if (!silent) log("warn", "No results returned");
         return;
       }
       setLastResult(latest);
       if (latest.period === lastPeriodRef.current) {
-        log("info", `Same period \`${latest.period}\` — skipping`);
+        if (!silent) log("info", `Same period \`${latest.period}\` — skipping`);
         return;
       }
       log("ok", `New result: #${latest.number} (${colorOf(latest.number)}, ${sizeOf(latest.number)}) period ${latest.period}`);
       try {
         const data = await postWebhook(settings.webhookUrl, settings.secret, latest.period, latest.number);
-        log("ok", `Webhook ✓ ${data?.won === null ? "saved" : data?.won ? "WIN" : "LOSS"}`);
+        log("ok", `Webhook ✓ ${data?.won === null ? "saved" : data?.won === true ? "WIN" : data?.won === false ? "LOSS" : "ok"}`);
       } catch (e: any) {
         log("err", `Webhook failed: ${e.message}`);
       }
       setLastPeriod(latest.period);
+      lastPeriodRef.current = latest.period;
     } catch (e: any) {
       log("err", `Poll error: ${e.message}`);
     }
   }
 
-  // Polling loop — aligned to minute boundaries
+  // Round duration in seconds based on game choice
+  const roundSeconds = (() => {
+    const m = settings.game.match(/(\d+)M$/);
+    return m ? Number(m[1]) * 60 : 60;
+  })();
+
   useEffect(() => {
     if (!running) return;
     let cancelled = false;
@@ -169,15 +206,17 @@ export default function PollerPage() {
 
     const schedule = () => {
       if (cancelled || !runningRef.current) return;
-      const now = Date.now();
-      // run at 5s past each minute (after the round closes)
-      const sec = new Date(now).getSeconds();
-      const ms = new Date(now).getMilliseconds();
-      let wait;
-      if (sec < 5) {
-        wait = (5 - sec) * 1000 - ms;
+      const now = new Date();
+      const sec = now.getSeconds();
+      const ms = now.getMilliseconds();
+
+      let wait: number;
+      if (roundSeconds === 60) {
+        // Wingo 1-min: poll 5s past each minute
+        wait = (sec < 5 ? (5 - sec) : (65 - sec)) * 1000 - ms;
       } else {
-        wait = (65 - sec) * 1000 - ms;
+        // Longer rounds: poll every minute on the 5s mark — cheap & catches it fast
+        wait = (sec < 5 ? (5 - sec) : (65 - sec)) * 1000 - ms;
       }
       setNextTickIn(Math.ceil(wait / 1000));
       timer = setTimeout(async () => {
@@ -186,10 +225,8 @@ export default function PollerPage() {
       }, wait);
     };
 
-    // Initial immediate fetch
     tick().finally(schedule);
 
-    // Countdown ticker
     const countdown = setInterval(() => {
       setNextTickIn((n) => (n > 0 ? n - 1 : 0));
     }, 1000);
@@ -200,19 +237,15 @@ export default function PollerPage() {
       clearInterval(countdown);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [running, settings.apiBase, settings.bearer, settings.webhookUrl, settings.secret, settings.typeId]);
+  }, [running, settings.drawBase, settings.game, settings.webhookUrl, settings.secret]);
 
   async function start() {
-    if (!settings.apiBase || !settings.bearer) {
-      log("err", "Set API base + bearer token first");
-      return;
-    }
     if (!settings.webhookUrl || !settings.secret) {
       log("err", "Set webhook URL + secret first");
       return;
     }
     setRunning(true);
-    log("ok", "Poller started");
+    log("ok", `Poller started (${settings.game})`);
     await requestWakeLock();
   }
 
@@ -222,7 +255,35 @@ export default function PollerPage() {
     log("info", "Poller stopped");
   }
 
-  // Re-acquire wake lock when tab becomes visible again
+  async function testFetch() {
+    log("info", "Test fetch...");
+    try {
+      const latest = await fetchLatest(settings.drawBase, settings.game);
+      if (latest) {
+        setLastResult(latest);
+        log("ok", `Fetched #${latest.number} (${colorOf(latest.number)}, ${sizeOf(latest.number)}) period ${latest.period}`);
+      } else {
+        log("warn", "Got empty response from feed");
+      }
+    } catch (e: any) {
+      log("err", `Fetch failed: ${e.message}`);
+    }
+  }
+
+  async function testWebhook() {
+    if (!settings.webhookUrl || !settings.secret) {
+      log("err", "Set webhook URL + secret first");
+      return;
+    }
+    log("info", "Test webhook (sends fake number 0)...");
+    try {
+      const data = await postWebhook(settings.webhookUrl, settings.secret, `test_${Date.now()}`, 0);
+      log("ok", `Webhook ✓ ${JSON.stringify(data)}`);
+    } catch (e: any) {
+      log("err", `Webhook failed: ${e.message}`);
+    }
+  }
+
   useEffect(() => {
     const onVis = () => {
       if (document.visibilityState === "visible" && running && !wakeLockRef.current) {
@@ -272,13 +333,13 @@ export default function PollerPage() {
             borderRadius: "50%",
             boxShadow: running ? "0 0 12px #3fb950" : "none",
           }} />
-          <h1 style={{ fontSize: "22px", fontWeight: 700, margin: 0 }}>Tiranga Wingo 1-Min Poller</h1>
+          <h1 style={{ fontSize: "22px", fontWeight: 700, margin: 0 }}>Tiranga Wingo Poller</h1>
         </div>
 
         <p style={{ color: "#8b949e", fontSize: "13px", lineHeight: 1.6, marginTop: 0 }}>
-          Open this page on your phone (any device with a working Tiranga IP). It calls the
-          Tiranga API every minute using your token and forwards each result to your bot.
-          Keep the tab open.
+          Open this page on a phone with a Tiranga-allowed IP. It pulls the public draw feed
+          every round and forwards each new period to your bot. No token needed — the draw
+          feed is public.
         </p>
 
         <div style={{
@@ -289,18 +350,22 @@ export default function PollerPage() {
           marginBottom: "16px",
         }}>
           <div style={{ marginBottom: "14px" }}>
-            <label style={labelStyle}>API Base URL</label>
-            <input style={inputStyle} value={settings.apiBase} onChange={(e) => update({ apiBase: e.target.value })} disabled={running} />
+            <label style={labelStyle}>Draw Feed Base</label>
+            <input style={inputStyle} value={settings.drawBase} onChange={(e) => update({ drawBase: e.target.value })} disabled={running} />
           </div>
 
           <div style={{ marginBottom: "14px" }}>
-            <label style={labelStyle}>Bearer Token (userInfo.sign)</label>
-            <input style={inputStyle} value={settings.bearer} onChange={(e) => update({ bearer: e.target.value })} placeholder="1268D5E965DFEE..." disabled={running} />
-          </div>
-
-          <div style={{ marginBottom: "14px" }}>
-            <label style={labelStyle}>Game Type ID (1 = Wingo 1-min)</label>
-            <input style={inputStyle} type="number" value={settings.typeId} onChange={(e) => update({ typeId: Number(e.target.value) || 1 })} disabled={running} />
+            <label style={labelStyle}>Game</label>
+            <select
+              style={{ ...inputStyle, fontFamily: "system-ui" }}
+              value={settings.game}
+              onChange={(e) => update({ game: e.target.value })}
+              disabled={running}
+            >
+              {GAME_OPTIONS.map((g) => (
+                <option key={g.value} value={g.value}>{g.label}</option>
+              ))}
+            </select>
           </div>
 
           <div style={{ marginBottom: "14px" }}>
@@ -309,40 +374,36 @@ export default function PollerPage() {
           </div>
 
           <div style={{ marginBottom: "16px" }}>
-            <label style={labelStyle}>Webhook Secret (from /webhook in Telegram bot)</label>
+            <label style={labelStyle}>Webhook Secret (from Telegram bot)</label>
             <input style={inputStyle} value={settings.secret} onChange={(e) => update({ secret: e.target.value })} disabled={running} />
           </div>
 
-          <div style={{ display: "flex", gap: "10px" }}>
+          <div style={{ display: "flex", gap: "10px", flexWrap: "wrap" }}>
             {!running ? (
               <button onClick={start} style={{
-                flex: 1,
-                background: "#238636",
-                border: "none",
-                color: "white",
-                padding: "12px",
-                borderRadius: "8px",
-                fontWeight: 600,
-                fontSize: "14px",
-                cursor: "pointer",
+                flex: 1, minWidth: "140px",
+                background: "#238636", border: "none", color: "white",
+                padding: "12px", borderRadius: "8px", fontWeight: 600, fontSize: "14px", cursor: "pointer",
               }}>▶ Start Polling</button>
             ) : (
               <button onClick={stop} style={{
-                flex: 1,
-                background: "#da3633",
-                border: "none",
-                color: "white",
-                padding: "12px",
-                borderRadius: "8px",
-                fontWeight: 600,
-                fontSize: "14px",
-                cursor: "pointer",
+                flex: 1, minWidth: "140px",
+                background: "#da3633", border: "none", color: "white",
+                padding: "12px", borderRadius: "8px", fontWeight: 600, fontSize: "14px", cursor: "pointer",
               }}>■ Stop</button>
             )}
+            <button onClick={testFetch} style={{
+              background: "#21262d", border: "1px solid #30363d", color: "#e6edf3",
+              padding: "12px 14px", borderRadius: "8px", fontWeight: 600, fontSize: "13px", cursor: "pointer",
+            }}>Test fetch</button>
+            <button onClick={testWebhook} style={{
+              background: "#21262d", border: "1px solid #30363d", color: "#e6edf3",
+              padding: "12px 14px", borderRadius: "8px", fontWeight: 600, fontSize: "13px", cursor: "pointer",
+            }}>Test webhook</button>
           </div>
         </div>
 
-        {running && (
+        {(running || lastResult) && (
           <div style={{
             background: "#161b22",
             border: "1px solid #30363d",
@@ -355,7 +416,9 @@ export default function PollerPage() {
           }}>
             <div>
               <div style={{ fontSize: "11px", color: "#8b949e", textTransform: "uppercase", letterSpacing: "0.05em" }}>Next poll in</div>
-              <div style={{ fontSize: "24px", fontWeight: 700, color: "#3fb950" }}>{nextTickIn}s</div>
+              <div style={{ fontSize: "24px", fontWeight: 700, color: running ? "#3fb950" : "#484f58" }}>
+                {running ? `${nextTickIn}s` : "—"}
+              </div>
             </div>
             {lastResult && (
               <div style={{ textAlign: "right" }}>
@@ -381,7 +444,7 @@ export default function PollerPage() {
             Activity Log
           </div>
           {logs.length === 0 ? (
-            <div style={{ color: "#484f58", fontSize: "13px" }}>Nothing yet. Hit Start.</div>
+            <div style={{ color: "#484f58", fontSize: "13px" }}>Nothing yet. Hit Test fetch first.</div>
           ) : (
             <div style={{ fontFamily: "ui-monospace, monospace", fontSize: "12px", lineHeight: 1.6 }}>
               {logs.map((l, i) => (

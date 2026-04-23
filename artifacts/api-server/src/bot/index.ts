@@ -1081,26 +1081,33 @@ async function sendPollerLink(ctx: any) {
     `&s=${encodeURIComponent(secret)}` +
     `&g=WinGo_1M`;
 
-  await ctx.reply(
-    `📡 *Tiranga Poller — Browser Method*\n` +
-      `━━━━━━━━━━━━━━━━━━\n\n` +
-      `This replaces Termux. It opens in your phone's browser, polls the public Tiranga draw feed every minute, and sends results to your bot automatically.\n\n` +
-      `*One-tap setup link* (opens with your secret pre-filled):\n` +
-      `${pollerUrl}\n\n` +
-      `*How to use:*\n` +
-      `1️⃣ Tap the link above on the same phone you use for Tiranga\n` +
-      `2️⃣ Tap *Test fetch* — confirms your phone can reach the feed\n` +
-      `3️⃣ Tap *Test webhook* — confirms results reach the bot\n` +
-      `4️⃣ Tap *▶ Start Polling* — leave the tab open\n` +
-      `5️⃣ Optional: tap browser menu → *Add to Home Screen* (installs as PWA — survives way longer in background)\n\n` +
-      `🔋 *Stay-alive tricks built in:*\n` +
-      `• Silent audio loop (stops mobile Chrome from suspending the tab)\n` +
-      `• Screen wake-lock (screen can dim but tab keeps running)\n` +
-      `• Auto-recovery if your phone slept — fetches the missed periods\n\n` +
-      `⚠️ _If you fully close the tab the browser kills it — that's an OS rule. For true 24/7 with the tab closed, use Termux Bridge instead._\n\n` +
-      `🔐 _The link is personal — don't share it._`,
-    { parse_mode: "Markdown", disable_web_page_preview: true, ...mainMenuKeyboard() }
-  );
+  // Send instructions as plain text (no Markdown — long URLs with underscores
+  // break Telegram's Markdown parser). Use an inline button for the link itself.
+  const text =
+    `📡 Tiranga Poller — Browser Method\n` +
+    `━━━━━━━━━━━━━━━━━━\n\n` +
+    `This replaces Termux. It opens in your phone's browser, polls the public Tiranga draw feed every minute, and sends results to your bot automatically.\n\n` +
+    `How to use:\n` +
+    `1️⃣ Tap "Open Poller" below on the same phone you use for Tiranga\n` +
+    `2️⃣ Tap "Test fetch" — confirms your phone can reach the feed\n` +
+    `3️⃣ Tap "Test webhook" — confirms results reach the bot\n` +
+    `4️⃣ Tap "▶ Start Polling" — leave the tab open\n` +
+    `5️⃣ Optional: browser menu → Add to Home Screen (installs as PWA — survives way longer in background)\n\n` +
+    `🔋 Stay-alive tricks built in:\n` +
+    `• Silent audio loop (stops mobile Chrome from suspending the tab)\n` +
+    `• Screen wake-lock (screen can dim but tab keeps running)\n` +
+    `• Auto-recovery if your phone slept — fetches missed periods\n\n` +
+    `⚠️ If you fully close the tab the browser kills it — that's an OS rule. For phone-off 24/7, use Termux Bridge.\n\n` +
+    `🔐 The link is personal — don't share it.`;
+
+  await ctx.reply(text, {
+    disable_web_page_preview: true,
+    reply_markup: {
+      inline_keyboard: [[{ text: "📡 Open Poller (one-tap)", url: pollerUrl }]],
+    },
+  });
+  // Send the keyboard back as a separate message so menu stays visible
+  await ctx.reply("Menu:", mainMenuKeyboard());
 }
 
 bot.hears("📡 Poller Link", sendPollerLink);
@@ -1600,14 +1607,20 @@ bot.on("text", async (ctx) => {
 
 // ── Start bot ─────────────────────────────────────────────────────────────────
 
-export async function startBot() {
+// Global error handler — one bad message must never tear down the bot
+bot.catch((err, ctx) => {
+  logger.error({ err, updateType: ctx?.updateType }, "Telegraf handler error (caught)");
   try {
-    await bot.launch();
-    logger.info("Telegram bot started successfully");
-  } catch (err) {
-    logger.error({ err }, "Failed to start Telegram bot");
-    throw err;
-  }
+    ctx?.reply?.("⚠️ Something went wrong handling that. Try again or send /start.");
+  } catch {}
+});
+
+export async function startBot() {
+  // Don't await launch — it resolves only when the bot stops.
+  bot.launch().catch((err) => {
+    logger.error({ err }, "Telegram bot launch ended with error");
+  });
+  logger.info("Telegram bot launched (long polling)");
 }
 
 process.once("SIGINT", () => bot.stop("SIGINT"));

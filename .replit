@@ -34,3 +34,8 @@ externalPort = 3001
 [[ports]]
 localPort = 22053
 externalPort = 3000
+
+[userenv]
+
+[userenv.shared]
+PUBLIC_BASE_URL = "tiranga-predictor--midlaj5781.replit.app "

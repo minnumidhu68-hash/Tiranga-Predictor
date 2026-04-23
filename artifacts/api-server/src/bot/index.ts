@@ -157,8 +157,19 @@ async function getOrCreateWebhookSecret(userId: number, username: string): Promi
 }
 
 function getWebhookBaseUrl(): string {
-  const domain = process.env.REPLIT_DEV_DOMAIN;
-  if (domain) return `https://${domain}`;
+  // 1. Manual override (set this in Secrets after first publish for stability)
+  const override = process.env.PUBLIC_BASE_URL;
+  if (override) return override.replace(/\/$/, "");
+  // 2. Production deployment — REPLIT_DOMAINS is comma-separated, take the first
+  //    (the .replit.app or custom domain that runs 24/7)
+  if (process.env.NODE_ENV === "production" && process.env.REPLIT_DOMAINS) {
+    const first = process.env.REPLIT_DOMAINS.split(",")[0]?.trim();
+    if (first) return `https://${first}`;
+  }
+  // 3. Dev workspace
+  const dev = process.env.REPLIT_DEV_DOMAIN;
+  if (dev) return `https://${dev}`;
+  // 4. Local fallback
   return `http://localhost:${process.env.PORT ?? 3000}`;
 }
 
